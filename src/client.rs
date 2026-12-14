@@ -483,7 +483,7 @@ impl<Ev> Drop for EventStream<Ev> {
 
 /// Decodes a JSON response payload. An empty payload is treated as an empty JSON object, so
 /// response types whose fields are all optional deserialize correctly.
-fn decode_payload<T: DeserializeOwned>(rpc: &RpcMessage) -> Result<T> {
+pub(crate) fn decode_payload<T: DeserializeOwned>(rpc: &RpcMessage) -> Result<T> {
     let bytes: &[u8] = if rpc.payload.is_empty() {
         b"{}"
     } else {
@@ -493,6 +493,6 @@ fn decode_payload<T: DeserializeOwned>(rpc: &RpcMessage) -> Result<T> {
 }
 
 /// Decodes a JSON event payload (no `Default` requirement).
-fn decode_event<T: DeserializeOwned>(rpc: &RpcMessage) -> Result<T> {
+pub(crate) fn decode_event<T: DeserializeOwned>(rpc: &RpcMessage) -> Result<T> {
     serde_json::from_slice(&rpc.payload).map_err(Error::from)
 }

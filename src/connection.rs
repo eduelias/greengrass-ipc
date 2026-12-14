@@ -513,7 +513,7 @@ fn alloc_stream_id(next: &AtomicI64) -> Result<i32> {
 }
 
 /// Builds an [`Error::Service`] from an application-error frame.
-fn service_error_from(rpc: &RpcMessage) -> Error {
+pub(crate) fn service_error_from(rpc: &RpcMessage) -> Error {
     let model = rpc
         .service_model_type
         .clone()

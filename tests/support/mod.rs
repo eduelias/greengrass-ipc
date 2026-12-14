@@ -4,6 +4,7 @@
 //! (validating the auth token), replies ConnectAck, and lets the test script per-operation
 //! responses and streamed events. The wire constants mirror
 //! `docs/WIRE_PROTOCOL.md`.
+#![allow(dead_code)]
 
 use aws_smithy_eventstream::frame::{write_message_to, DecodedFrame, MessageFrameDecoder};
 use aws_smithy_types::event_stream::{Header, HeaderValue, Message};

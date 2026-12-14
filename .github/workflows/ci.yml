@@ -55,3 +55,19 @@ jobs:
       - uses: model-checking/kani-github-action@v1.1
         with:
           kani-version: "0.68.0"
+
+  fuzz:
+    name: Fuzz smoke (30s)
+    runs-on: ubuntu-latest
+    env:
+      # Nightly + libfuzzer instrumentation flags; warnings are enforced by the test job.
+      RUSTFLAGS: --cap-lints=warn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: fuzz wire_decode
+        run: cargo fuzz run wire_decode -- -max_total_time=30

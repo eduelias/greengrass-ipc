@@ -10,7 +10,7 @@ license = "Apache-2.0 OR MIT"
 keywords = ["greengrass", "iot", "ipc", "aws", "eventstream"]
 categories = ["api-bindings", "asynchronous"]
 readme = "README.md"
-exclude = [".github/", "scripts/", "docs/social-card.png", "docs/social-card.svg", "examples/docker/"]
+exclude = [".github/", "scripts/", "docs/social-card.png", "docs/social-card.svg", "examples/docker/", "fuzz/"]
 
 [lints.rust]
 # `cfg(kani)` is set by `cargo kani`; see the proof harnesses under `#[cfg(kani)]`.
@@ -21,6 +21,8 @@ stubbing = true
 
 [features]
 default = []
+# Internal entrypoint used by `fuzz/` (`cargo fuzz`). Not part of the public API.
+fuzzing = []
 
 [dependencies]
 tokio = { version = "1", features = ["net", "rt", "sync", "io-util", "time"] }
@@ -41,7 +43,7 @@ thiserror = "2"
 tracing = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 futures-util = "0.3"
