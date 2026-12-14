@@ -72,4 +72,4 @@ jobs:
         with:
           workspaces: fuzz
       - name: fuzz wire_decode
-        run: cargo fuzz run wire_decode -- -max_total_time=30
+        run: cargo fuzz run --target x86_64-unknown-linux-gnu wire_decode -- -max_total_time=30
