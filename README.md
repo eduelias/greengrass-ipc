@@ -31,10 +31,6 @@ on-device Unix-domain-socket API that Greengrass components use to talk to the G
 - Implements the operations the official Rust binding is missing — notably
   `SubscribeToComponentUpdates`, `DeferComponentUpdate`, `PauseComponent`, `ResumeComponent`.
 
-> **Unofficial.** This project is community-maintained and is **not affiliated with, endorsed by, or
-> sponsored by Amazon**. "AWS", "IoT Greengrass", and related marks belong to Amazon; they are used
-> here only to describe compatibility.
-
 ## Status
 
 Early development. The API surface is being built in tiers. Tier 1 (component lifecycle + update

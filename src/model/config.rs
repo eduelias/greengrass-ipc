@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Request for `GetConfiguration`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GetConfigurationRequest {
     /// The name of the component to read (defaults to this component if `None`).
     #[serde(rename = "componentName", skip_serializing_if = "Option::is_none")]
@@ -15,7 +15,7 @@ pub struct GetConfigurationRequest {
 }
 
 /// Response for `GetConfiguration`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GetConfigurationResponse {
     /// The name of the component whose configuration was read.
     #[serde(rename = "componentName", default)]
@@ -26,7 +26,7 @@ pub struct GetConfigurationResponse {
 }
 
 /// Request for `UpdateConfiguration`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UpdateConfigurationRequest {
     /// The key path to update. Empty updates the root.
     #[serde(rename = "keyPath", skip_serializing_if = "Option::is_none")]
@@ -40,11 +40,11 @@ pub struct UpdateConfigurationRequest {
 }
 
 /// Response for `UpdateConfiguration` (empty).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct UpdateConfigurationResponse {}
 
 /// Request for `SubscribeToConfigurationUpdate`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SubscribeToConfigurationUpdateRequest {
     /// The component to watch (defaults to this component if `None`).
     #[serde(rename = "componentName", skip_serializing_if = "Option::is_none")]
@@ -55,11 +55,11 @@ pub struct SubscribeToConfigurationUpdateRequest {
 }
 
 /// Response for `SubscribeToConfigurationUpdate` (empty subscription ack).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SubscribeToConfigurationUpdateResponse {}
 
 /// A configuration-changed event (`aws.greengrass#ConfigurationUpdateEvent`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ConfigurationUpdateEvent {
     /// The name of the component whose configuration updated.
     #[serde(rename = "componentName")]
@@ -71,7 +71,7 @@ pub struct ConfigurationUpdateEvent {
 
 /// The streamed configuration-update event union
 /// (`aws.greengrass#ConfigurationUpdateEvents`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ConfigurationUpdateEvents {
     /// The configuration-update event.
     #[serde(rename = "configurationUpdateEvent", default)]

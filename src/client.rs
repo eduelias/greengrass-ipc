@@ -26,12 +26,14 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// let config = ClientConfig::default().with_request_timeout(Duration::from_secs(5));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientConfig {
-    /// How long a request/response operation waits before failing with [`Error::Timeout`].
+    /// How long the connect handshake and each request/response operation wait before failing with
+    /// [`Error::Timeout`].
     ///
-    /// Subscriptions are unaffected: only the initial subscribe handshake is bounded by this, and
-    /// events afterwards arrive whenever the nucleus sends them.
+    /// Subscriptions are unaffected once open: only the initial subscribe handshake is bounded by
+    /// this, and events afterwards arrive whenever the nucleus sends them.
     pub request_timeout: Duration,
 }
 
@@ -90,8 +92,16 @@ impl Client {
     /// If the connection is lost, **exit the process**; the nucleus restarts the component with a
     /// valid token. See [`Error::ConnectionClosed`] and [`Client::closed`].
     pub async fn connect_from_env() -> Result<Self> {
+        Self::connect_from_env_with_config(ClientConfig::default()).await
+    }
+
+    /// Connects using the environment variables injected by the nucleus and a custom
+    /// [`ClientConfig`].
+    ///
+    /// See [`Client::connect_from_env`] for connection-lifetime semantics.
+    pub async fn connect_from_env_with_config(config: ClientConfig) -> Result<Self> {
         let env = IpcEnv::from_env()?;
-        Self::connect(&env).await
+        Self::connect_with_config(&env, config).await
     }
 
     /// Connects using explicit [`IpcEnv`] parameters (useful for tests), with default settings.
@@ -346,6 +356,23 @@ impl Client {
         .await
     }
 
+    /// Subscribes to a local topic (`SubscribeToTopic`) with an explicit [`ReceiveMode`].
+    pub async fn subscribe_to_topic_with_receive_mode(
+        &self,
+        topic: impl Into<String>,
+        receive_mode: ReceiveMode,
+    ) -> Result<EventStream<SubscriptionResponseMessage>> {
+        self.subscribe(
+            "aws.greengrass#SubscribeToTopic",
+            "aws.greengrass#SubscribeToTopicRequest",
+            &SubscribeToTopicRequest {
+                topic: topic.into(),
+                receive_mode: Some(receive_mode),
+            },
+        )
+        .await
+    }
+
     /// Publishes an MQTT message to AWS IoT Core (`PublishToIoTCore`).
     ///
     /// Reuses the nucleus's MQTT connection; the component must be authorized for
@@ -394,13 +421,34 @@ impl Client {
 
 /// A stream of typed events from a subscription operation.
 ///
-/// Yields `Result<Ev>` items. The subscription is closed when this value is dropped.
+/// Yields `Result<Ev>` items. The subscription is closed when [`EventStream::close`] is called or
+/// when this value is dropped.
+///
+/// # Buffering
+///
+/// Incoming events are buffered in an unbounded channel so the shared IPC read loop never stalls
+/// waiting on one slow consumer (which would otherwise block pings and IPC calls made from inside
+/// a subscription loop). Callers subscribed to high-rate topics should poll the stream promptly or
+/// offload heavy work to another task.
 pub struct EventStream<Ev> {
     conn: Arc<Connection>,
     stream_id: i32,
     rx: mpsc::UnboundedReceiver<Result<RpcMessage>>,
     closed: bool,
     _marker: PhantomData<fn() -> Ev>,
+}
+
+impl<Ev> EventStream<Ev> {
+    /// Explicitly unsubscribes on the nucleus and waits for the terminate frame to be flushed.
+    ///
+    /// Dropping the stream also unsubscribes on a best-effort basis, but `close` guarantees the
+    /// terminate frame has been written before returning.
+    pub async fn close(mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.conn.close_stream(self.stream_id).await;
+        }
+    }
 }
 
 impl<Ev: DeserializeOwned> Stream for EventStream<Ev> {
@@ -420,12 +468,15 @@ impl<Ev> Drop for EventStream<Ev> {
     fn drop(&mut self) {
         if !self.closed {
             self.closed = true;
-            let conn = self.conn.clone();
-            let stream_id = self.stream_id;
-            // Best-effort: tell the nucleus to close the stream.
-            tokio::spawn(async move {
-                conn.close_stream(stream_id).await;
-            });
+            self.conn.remove_stream(self.stream_id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let conn = self.conn.clone();
+                let stream_id = self.stream_id;
+                // Best-effort: tell the nucleus to close the stream.
+                handle.spawn(async move {
+                    conn.send_terminate(stream_id).await;
+                });
+            }
         }
     }
 }

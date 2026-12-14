@@ -38,6 +38,11 @@ pub enum Behavior {
         ack: serde_json::Value,
         events: Vec<(String, serde_json::Value)>,
     },
+    /// Like `Subscribe`, then closes the stream from the server side with `TERMINATE_STREAM`.
+    SubscribeAndTerminate {
+        ack: serde_json::Value,
+        events: Vec<(String, serde_json::Value)>,
+    },
     /// Accept the request and never answer it. Used to exercise the request timeout.
     Silent,
 }
@@ -49,6 +54,8 @@ pub enum Control {
     SendPing(Vec<u8>),
     /// Send a connection-level error (`ProtocolError` or `InternalError`) on stream-0.
     SendProtocolError { message_type: i32, body: String },
+    /// Write raw bytes (e.g. a truncated frame) and close the socket immediately.
+    SendRawAndClose(Vec<u8>),
     /// Drop the connection without any close frame, as if the nucleus died.
     Close,
 }
@@ -201,6 +208,11 @@ async fn handle_conn(
                             .add_header(string(":content-type", "application/json"));
                         write_frame(&mut write_half, &err).await?;
                     }
+                    Control::SendRawAndClose(bytes) => {
+                        write_half.write_all(&bytes).await?;
+                        write_half.flush().await?;
+                        return Ok(());
+                    }
                     Control::Close => return Ok(()),
                 }
                 continue;
@@ -257,6 +269,15 @@ async fn handle_conn(
                 write_frame(&mut write_half, &ack_msg).await?;
                 for (model, ev) in events {
                     let ev_msg = app_message(stream_id, &model, &ev, false);
+                    write_frame(&mut write_half, &ev_msg).await?;
+                }
+            }
+            Behavior::SubscribeAndTerminate { ack, events } => {
+                let ack_msg = app_message(stream_id, &format!("{op}Response"), &ack, false);
+                write_frame(&mut write_half, &ack_msg).await?;
+                let last = events.len().saturating_sub(1);
+                for (i, (model, ev)) in events.into_iter().enumerate() {
+                    let ev_msg = app_message(stream_id, &model, &ev, i == last);
                     write_frame(&mut write_half, &ev_msg).await?;
                 }
             }

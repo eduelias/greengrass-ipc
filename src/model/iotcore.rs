@@ -5,6 +5,7 @@
 //! authorization policy for the topics it uses. Field names and JSON encoding
 //! match the AWS model (`greengrasscoreipc/model.py`).
 
+use super::base64_bytes;
 use serde::{Deserialize, Serialize};
 
 /// MQTT quality of service (`aws.greengrass#QOS`).
@@ -41,7 +42,7 @@ impl<'de> Deserialize<'de> for QoS {
 }
 
 /// Request for `PublishToIoTCore`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublishToIoTCoreRequest {
     /// The topic to publish to.
     #[serde(rename = "topicName")]
@@ -61,29 +62,22 @@ pub struct Blob(pub Vec<u8>);
 
 impl Serialize for Blob {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&self.0);
-        serializer.serialize_str(&encoded)
+        base64_bytes::serialize(&self.0, serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for Blob {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use base64::Engine as _;
-        let s = String::deserialize(deserializer)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(s.as_bytes())
-            .map_err(serde::de::Error::custom)?;
-        Ok(Blob(bytes))
+        base64_bytes::deserialize(deserializer).map(Blob)
     }
 }
 
 /// Response for `PublishToIoTCore` (empty).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct PublishToIoTCoreResponse {}
 
 /// Request for `SubscribeToIoTCore`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SubscribeToIoTCoreRequest {
     /// The topic or topic filter to subscribe to (MQTT wildcards allowed).
     #[serde(rename = "topicName")]
@@ -94,11 +88,11 @@ pub struct SubscribeToIoTCoreRequest {
 }
 
 /// Response for `SubscribeToIoTCore` (empty; messages arrive as a stream).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SubscribeToIoTCoreResponse {}
 
 /// A single MQTT message (`aws.greengrass#MQTTMessage`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MqttMessage {
     /// The topic the message was published to.
     #[serde(rename = "topicName")]
@@ -109,7 +103,7 @@ pub struct MqttMessage {
 }
 
 /// A streamed IoT Core message event (`aws.greengrass#IoTCoreMessage`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct IoTCoreMessage {
     /// The MQTT message.
     #[serde(rename = "message", default)]

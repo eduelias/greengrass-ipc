@@ -49,7 +49,13 @@ impl FramedReader {
 
             let n = self.read_half.read_buf(&mut self.buf).await?;
             if n == 0 {
-                return Ok(None);
+                if self.buf.is_empty() {
+                    return Ok(None);
+                }
+                return Err(Error::frame(format!(
+                    "unexpected EOF with {} trailing bytes of incomplete frame",
+                    self.buf.len()
+                )));
             }
         }
     }
@@ -63,8 +69,76 @@ enum StreamSink {
     Subscription(mpsc::UnboundedSender<Result<RpcMessage>>),
 }
 
-/// Shared registry mapping stream-ids to their waiting sinks.
-type Registry = Arc<Mutex<HashMap<i32, StreamSink>>>;
+struct RegistryState {
+    closed: bool,
+    sinks: HashMap<i32, StreamSink>,
+}
+
+/// Shared registry mapping stream-ids to their waiting sinks, plus the closed flag so new calls
+/// racing with `read_loop` exit fail immediately instead of hanging until timeout.
+type Registry = Arc<Mutex<RegistryState>>;
+
+fn lock_registry(registry: &Registry) -> std::sync::MutexGuard<'_, RegistryState> {
+    registry.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn register_sink(registry: &Registry, stream_id: i32, sink: StreamSink) -> Result<()> {
+    let mut state = lock_registry(registry);
+    if state.closed {
+        return Err(Error::ConnectionClosed);
+    }
+    state.sinks.insert(stream_id, sink);
+    Ok(())
+}
+
+/// Removes a registered stream if an in-flight `request` or `subscribe` future is dropped before
+/// completing (e.g. inside `tokio::select!`).
+struct StreamGuard<'a> {
+    registry: &'a Registry,
+    write_half: &'a Arc<AsyncMutex<OwnedWriteHalf>>,
+    stream_id: i32,
+    terminate_on_drop: bool,
+    armed: bool,
+}
+
+impl<'a> StreamGuard<'a> {
+    fn new(
+        registry: &'a Registry,
+        write_half: &'a Arc<AsyncMutex<OwnedWriteHalf>>,
+        stream_id: i32,
+    ) -> Self {
+        Self {
+            registry,
+            write_half,
+            stream_id,
+            terminate_on_drop: false,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StreamGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        lock_registry(self.registry).sinks.remove(&self.stream_id);
+        if self.terminate_on_drop {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let write_half = self.write_half.clone();
+                let stream_id = self.stream_id;
+                handle.spawn(async move {
+                    let msg = RpcMessage::terminate(stream_id);
+                    let _ = write_to_half(&write_half, &msg).await;
+                });
+            }
+        }
+    }
+}
 
 /// A live, authenticated connection to the nucleus IPC server.
 pub(crate) struct Connection {
@@ -90,37 +164,48 @@ impl Drop for Connection {
 impl Connection {
     /// Connects to the nucleus, performs the Connect/ConnectAck handshake, and starts the read loop.
     pub(crate) async fn connect(env: &IpcEnv, request_timeout: Duration) -> Result<Self> {
-        let stream = UnixStream::connect(&env.socket_path).await?;
-        let (read_half, mut write_half) = stream.into_split();
+        let (reader, write_half) = tokio::time::timeout(request_timeout, async {
+            let stream = UnixStream::connect(&env.socket_path).await?;
+            let (read_half, mut write_half) = stream.into_split();
 
-        // --- Handshake: send Connect, await ConnectAck on stream-id 0. ---
-        let connect_payload = serde_json::to_vec(&ConnectPayload {
-            auth_token: &env.auth_token,
-        })?;
-        let connect = RpcMessage::connect(Bytes::from(connect_payload));
-        write_frame(&mut write_half, &connect).await?;
+            // --- Handshake: send Connect, await ConnectAck on stream-id 0. ---
+            let connect_payload = serde_json::to_vec(&ConnectPayload {
+                auth_token: &env.auth_token,
+            })?;
+            let connect = RpcMessage::connect(Bytes::from(connect_payload));
+            write_frame(&mut write_half, &connect).await?;
 
-        let mut reader = FramedReader::new(read_half);
-        let ack = reader
-            .next_frame()
-            .await?
-            .ok_or_else(|| Error::handshake("connection closed during handshake"))?;
-        let ack = RpcMessage::parse(&ack)?;
+            let mut reader = FramedReader::new(read_half);
+            let ack = reader
+                .next_frame()
+                .await?
+                .ok_or_else(|| Error::handshake("connection closed during handshake"))?;
+            let ack = RpcMessage::parse(&ack)?;
 
-        if ack.message_type != MessageType::ConnectAck {
-            return Err(Error::handshake(format!(
-                "expected ConnectAck, got {:?}",
-                ack.message_type
-            )));
-        }
-        if !ack.connection_accepted() {
-            return Err(Error::handshake(
-                "nucleus rejected the connection (invalid or expired SVCUID auth token)",
-            ));
-        }
+            if ack.message_type != MessageType::ConnectAck {
+                return Err(Error::handshake(format!(
+                    "expected ConnectAck, got {:?}",
+                    ack.message_type
+                )));
+            }
+            if !ack.connection_accepted() {
+                return Err(Error::handshake(
+                    "nucleus rejected the connection (invalid or expired SVCUID auth token)",
+                ));
+            }
+            Ok((reader, write_half))
+        })
+        .await
+        .map_err(|_| Error::Timeout {
+            operation: "Connect".to_owned(),
+            timeout: request_timeout,
+        })??;
 
         // --- Start the read loop. ---
-        let registry: Registry = Arc::new(Mutex::new(HashMap::new()));
+        let registry: Registry = Arc::new(Mutex::new(RegistryState {
+            closed: false,
+            sinks: HashMap::new(),
+        }));
         let write_half = Arc::new(AsyncMutex::new(write_half));
         let (closed_tx, closed_rx) = watch::channel(false);
         let read_task = tokio::spawn(read_loop(
@@ -170,25 +255,24 @@ impl Connection {
         let payload = serde_json::to_vec(request)?;
         let stream_id = self.next_stream_id().await?;
         let (tx, rx) = oneshot::channel();
-        self.registry
-            .lock()
-            .unwrap()
-            .insert(stream_id, StreamSink::Request(tx));
+        register_sink(&self.registry, stream_id, StreamSink::Request(tx))?;
+        let mut guard = StreamGuard::new(&self.registry, &self.write_half, stream_id);
 
         let msg = RpcMessage::activate(stream_id, operation, request_model, Bytes::from(payload));
-        if let Err(e) = self.write_message(&msg).await {
-            self.registry.lock().unwrap().remove(&stream_id);
-            return Err(e);
-        }
+        self.write_message(&msg).await?;
 
         match tokio::time::timeout(self.request_timeout, rx).await {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => {
+                guard.disarm();
+                result
+            }
             // The read loop dropped our sender: the connection went away.
-            Ok(Err(_)) => Err(Error::ConnectionClosed),
+            Ok(Err(_)) => {
+                guard.disarm();
+                Err(Error::ConnectionClosed)
+            }
             Err(_elapsed) => {
-                // Stop tracking the stream so a late reply is discarded rather than resolving a
-                // caller that has already given up.
-                self.registry.lock().unwrap().remove(&stream_id);
+                // `guard` removes the stream on drop so a late reply is discarded.
                 Err(Error::Timeout {
                     operation: operation.to_owned(),
                     timeout: self.request_timeout,
@@ -211,56 +295,82 @@ impl Connection {
         // Install the subscription sink up front so no early event is dropped between the ack and
         // the sink swap. Both the ack and the events arrive on this channel.
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
-        self.registry
-            .lock()
-            .unwrap()
-            .insert(stream_id, StreamSink::Subscription(event_tx));
+        register_sink(
+            &self.registry,
+            stream_id,
+            StreamSink::Subscription(event_tx),
+        )?;
+        let mut guard = StreamGuard::new(&self.registry, &self.write_half, stream_id);
 
         let msg = RpcMessage::activate(stream_id, operation, request_model, Bytes::from(payload));
-        if let Err(e) = self.write_message(&msg).await {
-            self.registry.lock().unwrap().remove(&stream_id);
-            return Err(e);
-        }
+        self.write_message(&msg).await?;
+        // From here on, cancelling the future must also tell the nucleus to close the stream.
+        guard.terminate_on_drop = true;
 
         // The first message on the stream is the subscription ack. `dispatch` has already turned an
         // ApplicationError ack into `Err(Error::Service)`.
-        let failure = match tokio::time::timeout(self.request_timeout, event_rx.recv()).await {
-            Ok(Some(Ok(_ack))) => return Ok((stream_id, event_rx)),
-            Ok(Some(Err(e))) => e,
-            Ok(None) => Error::ConnectionClosed,
+        match tokio::time::timeout(self.request_timeout, event_rx.recv()).await {
+            Ok(Some(Ok(_ack))) => {
+                guard.disarm();
+                Ok((stream_id, event_rx))
+            }
+            Ok(Some(Err(e))) => {
+                guard.terminate_on_drop = false;
+                Err(e)
+            }
+            Ok(None) => {
+                guard.terminate_on_drop = false;
+                Err(Error::ConnectionClosed)
+            }
             Err(_elapsed) => {
-                // A slow nucleus may still open the subscription; tell it we gave up.
+                // Flush termination before returning so a slow nucleus drops the subscription.
+                guard.disarm();
                 self.close_stream(stream_id).await;
-                return Err(Error::Timeout {
+                Err(Error::Timeout {
                     operation: operation.to_owned(),
                     timeout: self.request_timeout,
-                });
+                })
             }
-        };
-        self.registry.lock().unwrap().remove(&stream_id);
-        Err(failure)
+        }
     }
 
-    /// Sends a terminate-stream message to close a subscription and removes its sink.
-    pub(crate) async fn close_stream(&self, stream_id: i32) {
-        self.registry.lock().unwrap().remove(&stream_id);
+    /// Synchronously removes a stream sink from the registry without writing to the socket.
+    pub(crate) fn remove_stream(&self, stream_id: i32) {
+        lock_registry(&self.registry).sinks.remove(&stream_id);
+    }
+
+    /// Sends a terminate-stream frame for an already-removed stream.
+    pub(crate) async fn send_terminate(&self, stream_id: i32) {
         let msg = RpcMessage::terminate(stream_id);
         let _ = self.write_message(&msg).await;
     }
 
-    async fn write_message(&self, message: &Message) -> Result<()> {
-        let mut guard = self.write_half.lock().await;
-        let result = write_frame(&mut guard, message).await;
-        if let Err(Error::Io(error)) = &result {
-            // A write failure (EPIPE and friends) means the socket is gone. Shut the write half
-            // down so the nucleus sees EOF and drops its end; our read loop then observes EOF and
-            // fails everything still in flight. Without this, other pending operations would sit
-            // waiting for a read-side EOF that may take a while to arrive.
-            tracing::warn!(%error, "IPC write failed; shutting the connection down");
-            let _ = guard.shutdown().await;
-        }
-        result
+    /// Sends a terminate-stream message to close a subscription and removes its sink.
+    pub(crate) async fn close_stream(&self, stream_id: i32) {
+        self.remove_stream(stream_id);
+        self.send_terminate(stream_id).await;
     }
+
+    async fn write_message(&self, message: &Message) -> Result<()> {
+        write_to_half(&self.write_half, message).await
+    }
+}
+
+async fn write_to_half(
+    write_half: &Arc<AsyncMutex<OwnedWriteHalf>>,
+    message: &Message,
+) -> Result<()> {
+    let mut guard = write_half.lock().await;
+    let result = write_frame(&mut guard, message).await;
+    if let Err(Error::Io(error)) = &result {
+        // A write failure (EPIPE and friends) means the socket is gone. Shut the write half
+        // down so the nucleus sees EOF and drops its end; our read loop then observes EOF and
+        // fails everything still in flight. Without this, other pending operations would sit
+        // waiting for a read-side EOF that may take a while to arrive.
+        tracing::warn!(%error, "IPC write failed; shutting the connection down");
+        let _ = guard.shutdown().await;
+    }
+    result
 }
 
 /// The background task: decode frames off the socket and dispatch to waiting sinks by stream-id.
@@ -274,13 +384,14 @@ async fn read_loop(
     write_half: Arc<AsyncMutex<OwnedWriteHalf>>,
     closed: watch::Sender<bool>,
 ) {
-    loop {
+    let exit_err = loop {
         match reader.next_frame().await {
             Ok(Some(message)) => match RpcMessage::parse(&message) {
                 Ok(rpc) => {
                     if rpc.stream_id == 0 {
                         if handle_protocol_message(&write_half, rpc).await.is_break() {
-                            break;
+                            let _ = write_half.lock().await.shutdown().await;
+                            break Error::ConnectionClosed;
                         }
                     } else {
                         dispatch(&registry, rpc);
@@ -290,16 +401,16 @@ async fn read_loop(
             },
             Ok(None) => {
                 tracing::debug!("IPC socket closed by the nucleus");
-                break;
+                break Error::ConnectionClosed;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "IPC read loop error; closing");
-                break;
+                break e;
             }
         }
-    }
+    };
 
-    fail_all(&registry, Error::ConnectionClosed);
+    fail_all(&registry, exit_err);
     // Ignored: a send failure just means every `closed()` waiter has already gone away.
     let _ = closed.send(true);
 }
@@ -359,8 +470,8 @@ fn dispatch(registry: &Registry, rpc: RpcMessage) {
         Ok(rpc)
     };
 
-    let mut guard = registry.lock().unwrap();
-    match guard.remove(&stream_id) {
+    let mut state = lock_registry(registry);
+    match state.sinks.remove(&stream_id) {
         Some(StreamSink::Request(tx)) => {
             let _ = tx.send(result);
         }
@@ -368,7 +479,7 @@ fn dispatch(registry: &Registry, rpc: RpcMessage) {
             let _ = tx.send(result);
             // Keep the subscription open unless this message closes the stream.
             if !terminates && !is_error {
-                guard.insert(stream_id, StreamSink::Subscription(tx));
+                state.sinks.insert(stream_id, StreamSink::Subscription(tx));
             }
         }
         None => {
@@ -378,8 +489,9 @@ fn dispatch(registry: &Registry, rpc: RpcMessage) {
 }
 
 fn fail_all(registry: &Registry, err: Error) {
-    let mut guard = registry.lock().unwrap();
-    for (_id, sink) in guard.drain() {
+    let mut state = lock_registry(registry);
+    state.closed = true;
+    for (_id, sink) in state.sinks.drain() {
         match sink {
             StreamSink::Request(tx) => {
                 let _ = tx.send(Err(err.clone()));

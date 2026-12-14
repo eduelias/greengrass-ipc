@@ -7,11 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Breaking
+
+- Removed the unused duplicate `BinaryMessage` struct from `greengrass_ipc` (use `BinaryMessageIn` /
+  `BinaryMessageOut`).
+- `ClientConfig` is now `#[non_exhaustive]` (construct via `ClientConfig::default()` and builder
+  methods).
+- `SubscribeToTopicRequest::receive_mode` is now typed as `Option<ReceiveMode>` instead of
+  `Option<String>`.
+
 ### Fixed
 
 - Subscribing no longer waits forever when the nucleus never acknowledges the subscription. The
   handshake is now bounded by `ClientConfig::request_timeout`, as its documentation already said,
   and fails with `Error::Timeout`; the abandoned subscription is terminated on the nucleus.
+- `Client::connect*` now bounds the socket connect and `Connect`/`ConnectAck` handshake with
+  `ClientConfig::request_timeout` instead of waiting forever on a wedged socket.
+- A request or subscription racing with connection shutdown now fails immediately with
+  `Error::ConnectionClosed` instead of waiting until `request_timeout`.
+- Cancelling an in-flight `request` or `subscribe` future (e.g. inside `tokio::select!`) now
+  cleans up its stream registry entry and, for subscriptions, sends `TERMINATE_STREAM`.
+- Dropping an `EventStream` outside a Tokio runtime no longer panics, and its registry entry is
+  removed synchronously.
+- `read_loop` now forwards `Error::Io` / `Error::Frame` causes to in-flight operations instead of
+  collapsing them to `Error::ConnectionClosed`, and treats truncated frames at EOF as framing
+  errors.
+- `IpcEnv`'s `Debug` implementation now redacts `auth_token` (`SVCUID`), and `IpcEnv::from_env`
+  rejects an empty socket path with `Error::NotUnderGreengrass`.
 - A request or subscription whose payload fails to serialize no longer leaves a dead entry behind
   in the connection's stream registry.
 - Stream-ids no longer wrap past `i32::MAX` into negative ids and then into stream 0, the
@@ -20,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Client::connect_from_env_with_config`, `Client::subscribe_to_topic_with_receive_mode`,
+  `EventStream::close`, `PublishMessage::json` / `PublishMessage::binary`, `ReceiveMode`, and
+  `PartialEq` derives on model shapes.
 - Kani proof harnesses (`cargo kani`, run in CI) for stream-id allocation, `:message-type`
   decoding and `RpcMessage::parse`.
 

@@ -17,11 +17,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("greengrass-ipc-demo: connected to the nucleus and reported RUNNING");
 
-    // Keep the process alive so the nucleus supervises it as RUNNING.
+    // Keep the process alive so the nucleus supervises it as RUNNING, and exit promptly if the
+    // nucleus restarts and drops the IPC socket.
     let mut ticks: u64 = 0;
     loop {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        ticks += 1;
-        println!("greengrass-ipc-demo: alive (heartbeat #{ticks})");
+        tokio::select! {
+            _ = client.closed() => {
+                eprintln!("greengrass-ipc-demo: nucleus IPC lost; exiting for restart");
+                std::process::exit(1);
+            }
+            _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                ticks += 1;
+                println!("greengrass-ipc-demo: alive (heartbeat #{ticks})");
+            }
+        }
     }
 }

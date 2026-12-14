@@ -32,26 +32,26 @@ pub enum LifecycleState {
 }
 
 /// Request for `UpdateState`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateStateRequest {
     /// The state to report.
     pub state: LifecycleState,
 }
 
 /// Response for `UpdateState` (empty).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct UpdateStateResponse {}
 
 /// Request for `SubscribeToComponentUpdates` (empty).
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SubscribeToComponentUpdatesRequest {}
 
 /// Response for `SubscribeToComponentUpdates` (empty subscription ack).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SubscribeToComponentUpdatesResponse {}
 
 /// An event indicating the nucleus wants to update a component (`aws.greengrass#PreComponentUpdateEvent`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PreComponentUpdateEvent {
     /// The ID of the deployment that will update the component.
     #[serde(rename = "deploymentId")]
@@ -62,7 +62,7 @@ pub struct PreComponentUpdateEvent {
 }
 
 /// An event indicating the nucleus updated a component (`aws.greengrass#PostComponentUpdateEvent`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PostComponentUpdateEvent {
     /// The ID of the deployment that updated the component.
     #[serde(rename = "deploymentId")]
@@ -70,7 +70,7 @@ pub struct PostComponentUpdateEvent {
 }
 
 /// A streamed component-update event (`aws.greengrass#ComponentUpdatePolicyEvents`, a tagged union).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ComponentUpdatePolicyEvents {
     /// Set when the nucleus wants to update the component.
     #[serde(rename = "preUpdateEvent", default)]
@@ -81,12 +81,12 @@ pub struct ComponentUpdatePolicyEvents {
 }
 
 /// Request for `DeferComponentUpdate`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeferComponentUpdateRequest {
     /// The ID of the deployment to defer.
     #[serde(rename = "deploymentId")]
     pub deployment_id: String,
-    /// Optional component name for which to defer updates (defaults to this component).
+    /// Optional human-readable reason for deferring the update.
     #[serde(rename = "message", skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Milliseconds to defer the update. `0` (or `None`) acknowledges/allows the update.
@@ -95,11 +95,11 @@ pub struct DeferComponentUpdateRequest {
 }
 
 /// Response for `DeferComponentUpdate` (empty).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct DeferComponentUpdateResponse {}
 
 /// Request for `PauseComponent`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PauseComponentRequest {
     /// The name of the component to pause.
     #[serde(rename = "componentName")]
@@ -107,11 +107,11 @@ pub struct PauseComponentRequest {
 }
 
 /// Response for `PauseComponent` (empty).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct PauseComponentResponse {}
 
 /// Request for `ResumeComponent`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResumeComponentRequest {
     /// The name of the component to resume.
     #[serde(rename = "componentName")]
@@ -119,11 +119,11 @@ pub struct ResumeComponentRequest {
 }
 
 /// Response for `ResumeComponent` (empty).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ResumeComponentResponse {}
 
 /// Request for `RestartComponent`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RestartComponentRequest {
     /// The name of the component to restart.
     #[serde(rename = "componentName")]
@@ -131,7 +131,7 @@ pub struct RestartComponentRequest {
 }
 
 /// Response for `RestartComponent`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RestartComponentResponse {
     /// The status of the restart request (`SUCCEEDED` / `FAILED`).
     #[serde(rename = "restartStatus", default)]
